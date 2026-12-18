@@ -79,6 +79,8 @@ function App() {
   const springInput = useRef(null);
   const springPosition = useRef(0);
   const springAnimation = useRef(0);
+  const bankProfilesRef = useRef(initialState);
+  const networkZoomDrag = useRef({ active: false, value: 0, until: 0 });
   const centerAvailable = !state.network?.active && state.canMove;
 
   function stop() {
@@ -98,7 +100,12 @@ function App() {
       previousActiveId = incoming?.activeId;
       requestedSwitch = null;
       commandRoute = incoming?.activeId ? { cameraId: incoming.activeId, generation: incoming.generation } : null;
-      setState(event.data);
+      bankProfilesRef.current = event.data;
+      const next = { ...event.data };
+      if (next.network && (networkZoomDrag.current.active || performance.now() < networkZoomDrag.current.until)) {
+        next.network = { ...next.network, zoomPercent: networkZoomDrag.current.value };
+      }
+      setState(next);
     };
     const visibilityChanged = () => { if (document.hidden) stop(); };
     bridge?.addEventListener('message', receive);
@@ -126,7 +133,7 @@ function App() {
       if (editor || event.defaultPrevented ||
           event.target.closest?.('dialog, input:not([type="checkbox"]):not([type="range"]), select, textarea, [contenteditable]')) return;
       if (!event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey && /^[1-9]$/.test(event.key)) {
-        const profile = state.bank?.profiles[Number(event.key) - 1];
+        const profile = bankProfilesRef.current?.bank?.profiles?.[Number(event.key) - 1];
         if (profile) {
           event.preventDefault();
           if (!event.repeat) switchCamera(profile.id);
@@ -167,7 +174,7 @@ function App() {
       window.removeEventListener('keydown', keyDown);
       window.removeEventListener('keyup', keyUp);
     };
-  }, [state.canMove, state.canZoom, centerAvailable, state.bank, editor]);
+  }, [state.canMove, state.canZoom, centerAvailable, editor]);
 
   function moveStick(event) {
     if (pointer.current !== event.pointerId) return;
@@ -336,11 +343,11 @@ function App() {
     onLostPointerCapture: releaseSpring,
     onBlur: releaseSpring,
     onKeyDown: (event) => {
-      if (!['ArrowLeft', 'ArrowRight'].includes(event.key)) return;
+      if (!['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(event.key)) return;
       event.preventDefault();
       if (event.repeat || springInput.current !== null) return;
       springInput.current = event.key;
-      setSpring(event.key === 'ArrowRight' ? 55 : -55);
+      setSpring(event.key === 'ArrowRight' || event.key === 'ArrowUp' ? 55 : -55);
     },
     onKeyUp: (event) => {
       if (springInput.current === event.key) releaseSpring();
@@ -365,7 +372,7 @@ function App() {
     <Theme theme={themes[defaultThemeSlug]} mode={scheme}>
       <main className="console">
         <header className="console-header">
-          <h1><img src="./app-icon.png" alt="" />PTZ DESK</h1><small aria-label="Version 1.0.0">v1.0.0</small>
+          <h1><img src="./app-icon.png" alt="" />PTZ DESK</h1><small aria-label="Version 1.0.1">v1.0.1</small>
           <Button className="rooms-open-button" label="Аудитории" title="Аудитории" size="sm" onClick={() => setRoomsOpen(true)}>
             <span className="btn-content"><Icon name="rooms" /><span className="remote-open-label">Аудитории{state.hub?.rooms?.length ? ` · ${state.hub.rooms.filter(r => r.online).length}/${state.hub.rooms.length}` : ''}</span></span>
           </Button>
@@ -492,11 +499,16 @@ function App() {
             disabled={!state.canZoom}
             onChange={springZoom ? (value) => { if (springInput.current !== null) setSpring(value); } :
               networkMode ? (value) => {
+                networkZoomDrag.current = { active: true, value, until: performance.now() + 350 };
                 setState((current) => ({ ...current, network: { ...current.network, zoomPercent: value } }));
                 send('networkZoomSeek', { value });
               } : updateZoom}
-            onCommit={networkMode ? undefined : () => send('flushZoom')} onStep={stepZoom}
-            sliderEvents={springZoom ? springEvents : undefined}
+            onCommit={networkMode ? () => { networkZoomDrag.current.active = false; networkZoomDrag.current.until = performance.now() + 350; } : () => send('flushZoom')}
+            onStep={stepZoom}
+            sliderEvents={springZoom ? springEvents : (networkMode ? {
+              onPointerCancel: () => { networkZoomDrag.current.active = false; },
+              onBlur: () => { networkZoomDrag.current.active = false; },
+            } : undefined)}
             spring={springZoom}
             minusLabel="Отдалить" plusLabel="Приблизить"
             reason={springZoom ? 'Тяните и удерживайте. Отпустите, чтобы остановить' :

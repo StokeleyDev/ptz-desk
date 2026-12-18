@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Icon } from './Icons.jsx';
 import { EndpointCard } from './EndpointCard.jsx';
 import { HoldButton } from './HoldButton.jsx';
@@ -6,11 +6,24 @@ import { HoldButton } from './HoldButton.jsx';
 export function RoomsDialog({ hub, send, close }) {
   const [name, setName] = useState('');
   const [link, setLink] = useState('');
+  const wasBusy = useRef(false);
+  const pendingAdd = useRef(false);
   const rooms = hub?.rooms ?? [];
+  useEffect(() => {
+    const busy = Boolean(hub?.busy);
+    if (pendingAdd.current && wasBusy.current && !busy) {
+      pendingAdd.current = false;
+      if (!hub?.error) {
+        setName('');
+        setLink('');
+      }
+    }
+    wasBusy.current = busy;
+  }, [hub?.busy, hub?.error]);
   const add = (event) => {
     event.preventDefault();
+    pendingAdd.current = true;
     send('hubAdd', { name, link });
-    setLink('');
   };
   return <dialog ref={(node) => { if (node && !node.open) node.showModal(); }} className="sound-dialog rooms-dialog"
     aria-labelledby="rooms-title" onCancel={(event) => { event.preventDefault(); close(); }}>

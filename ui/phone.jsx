@@ -39,6 +39,9 @@ function Phone(){
   const [visual,setVisual]=useState({x:0,y:0,z:0});
   const live=useRef(null), retry=useRef(null), socket=useRef(null), seq=useRef(0);
   const hold=useRef({stick:null,zoom:null,x:0,y:0,z:0});
+  const presetHold=useRef({timer:null,noteTimer:null,longPress:false,slot:null,pointerId:null});
+  const limitTimer=useRef(null);
+  const zoomDragging=useRef({active:false,value:0,until:0});
   const blocked=state?.owner.kind==='desktop' || state?.owner.kind==='remote' && !state.owner.isYou;
   const available=(screen==='live'||screen==='busy') && !!state && !blocked && !notice;
   const send=(message)=>{
@@ -104,6 +107,11 @@ function Phone(){
               (next.owner.kind!=='none'&&!next.owner.isYou))){
               clearTimeout(zoomCommit.current);reset(false);
             }
+            if(next.type==='state' && zoomDragging.current.active){
+              next.zoom={...next.zoom,value:zoomDragging.current.value};
+            }else if(next.type==='state' && performance.now()<zoomDragging.current.until){
+              next.zoom={...next.zoom,value:zoomDragging.current.value};
+            }
             live.current=next;setState(next);setScreen('live');attempt=0;
           }else if(next.type==='error'&&next.code==='taken_by_pc'){
             reset(false);setNotice('Управление перехвачено ПК. Отпустите управление и нажмите снова');
@@ -122,7 +130,8 @@ function Phone(){
     const tick=setInterval(()=>{const h=hold.current;if(h.stick!==null||h.zoom!==null)input(h.x,h.y,h.z);},50);
     window.addEventListener('blur',stop);window.addEventListener('pagehide',stop);
     document.addEventListener('visibilitychange',hide);
-    return()=>{closed=true;clearInterval(tick);clearTimeout(retry.current);clearTimeout(zoomCommit.current);socket.current?.close();
+    return()=>{closed=true;clearInterval(tick);clearTimeout(retry.current);clearTimeout(zoomCommit.current);clearTimeout(limitTimer.current);
+      clearTimeout(presetHold.current.timer);clearTimeout(presetHold.current.noteTimer);socket.current?.close();
       window.removeEventListener('blur',stop);window.removeEventListener('pagehide',stop);document.removeEventListener('visibilitychange',hide);};
   },[]);
   const retryConnect=useRef(null);
@@ -137,9 +146,11 @@ function Phone(){
       if(response.ok){code=null;setScreen('loading');void retryConnect.current();return;}
       if(response.status===429){
         const delay=Math.max(1,Number(response.headers.get('Retry-After'))||60)*1000;
-        setNotice(statuses.limited);setTimeout(()=>{setPairing(false);setNotice('');},delay);return;
+        setNotice(statuses.limited);clearTimeout(limitTimer.current);
+        limitTimer.current=setTimeout(()=>{setPairing(false);setNotice('');},delay);return;
       }
       const result=await response.json();
+      if(result.reason==='invalid_code'){code=null;setScreen('unpaired');}
       setNotice(result.reason==='device_limit'?'Достигнут лимит устройств. Удалите одно на ПК':
         'Код недействителен или устарел. Покажите новый QR на ПК');
     }catch{setNotice(statuses.offline);}
@@ -161,9 +172,8 @@ function Phone(){
       e.currentTarget.setPointerCapture(e.pointerId);hold.current[channel]=e.pointerId;apply(e);
       const h=hold.current;input(h.x,h.y,h.z);},
       onPointerMove:e=>{if(hold.current[channel]===e.pointerId)apply(e);},
-      onPointerUp:release,onPointerCancel:()=>reset(),onLostPointerCapture:e=>{
-        if(hold.current[channel]===e.pointerId)reset();
-      }};
+      onPointerUp:release,onPointerCancel:e=>{if(hold.current[channel]===e.pointerId)reset();},
+      onLostPointerCapture:e=>{if(hold.current[channel]===e.pointerId)reset();}};
   }
   const joystick=pointer('stick',e=>{const r=e.currentTarget.getBoundingClientRect();
     const x=(e.clientX-r.left-r.width/2)/(r.width*.42),y=-(e.clientY-r.top-r.height/2)/(r.height*.42);
@@ -173,12 +183,29 @@ function Phone(){
   const zoom=state?.zoom;
   // Tap recalls a saved preset, a long press stores the current position into the slot.
   function presetPress(slot,saved){
-    let timer=null,longPress=false;
-    const clear=()=>{clearTimeout(timer);timer=null;};
+    const clear=(e)=>{
+      const p=presetHold.current;
+      if(e?.pointerId!=null&&p.pointerId!==null&&p.pointerId!==e.pointerId)return;
+      clearTimeout(p.timer);p.timer=null;p.slot=null;p.pointerId=null;
+    };
     return {
-      onPointerDown:()=>{longPress=false;clear();timer=setTimeout(()=>{longPress=true;send({type:'presetSave',value:slot});
-        setPresetNote('Пресет '+slot+' запомнен');setTimeout(()=>setPresetNote(''),2500);},700);},
-      onPointerUp:()=>{clear();if(!longPress&&saved)send({type:'presetGo',value:slot});},
+      onPointerDown:e=>{
+        if(e.pointerType==='mouse'&&e.button!==0)return;
+        const p=presetHold.current;clearTimeout(p.timer);
+        p.longPress=false;p.slot=slot;p.pointerId=e.pointerId;
+        p.timer=setTimeout(()=>{
+          p.longPress=true;p.timer=null;send({type:'presetSave',value:slot});
+          setPresetNote('Пресет '+slot+' запомнен');
+          clearTimeout(p.noteTimer);p.noteTimer=setTimeout(()=>setPresetNote(''),2500);
+        },700);
+      },
+      onPointerUp:e=>{
+        const p=presetHold.current;
+        if(p.pointerId!==null&&p.pointerId!==e.pointerId)return;
+        const wasLong=p.longPress,matching=p.slot===slot;
+        clear(e);
+        if(matching&&!wasLong&&saved)send({type:'presetGo',value:slot});
+      },
       onPointerLeave:clear,onPointerCancel:clear,onContextMenu:e=>e.preventDefault(),
     };
   }
@@ -229,8 +256,12 @@ function Phone(){
             disabled={!available||!state.canZoom} {...spring}><i style={{left:`${50+visual.z*44}%`}}/></button>:
             <input className="gesture" aria-label="Зум" type="range" min={zoom.min??0} max={zoom.max??100}
               disabled={!available||!state.canZoom} value={zoom.value??zoom.percent??0}
-              onChange={e=>{const value=Number(e.target.value);commitZoom(active?.kind==='usb'?'zoom':'zoomSeek',value);
-                setState(s=>({...s,zoom:{...s.zoom,value}}));}} onPointerUp={()=>{if(active?.kind==='usb')send({type:'flushZoom'});}}/>}
+              onPointerDown={()=>{zoomDragging.current.active=true;zoomDragging.current.value=zoom.value??zoom.percent??0;}}
+              onChange={e=>{const value=Number(e.target.value);zoomDragging.current.value=value;zoomDragging.current.until=performance.now()+350;
+                commitZoom(active?.kind==='usb'?'zoom':'zoomSeek',value);setState(s=>({...s,zoom:{...s.zoom,value}}));}}
+              onPointerUp={()=>{zoomDragging.current.active=false;zoomDragging.current.until=performance.now()+350;if(active?.kind==='usb')send({type:'flushZoom'});}}
+              onPointerCancel={()=>{zoomDragging.current.active=false;if(active?.kind==='usb')send({type:'flushZoom'});}}
+              onBlur={()=>{zoomDragging.current.active=false;if(active?.kind==='usb')send({type:'flushZoom'});}}/>}
           <button aria-label="Приблизить" disabled={!available||!state.canZoom} onClick={()=>send({type:'zoomStep',value:1})}>+</button>
         </section>
         {zoom.mode==='none'&&<p className="phone-hint">Зум недоступен</p>}
